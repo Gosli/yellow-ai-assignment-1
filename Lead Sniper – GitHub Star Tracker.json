@@ -1,0 +1,272 @@
+{
+  "name": "Lead Sniper – GitHub Star Tracker",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "19c4d5f1-18c0-4957-831b-7dc6fce6f151",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        -2272,
+        4528
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.github.com/repos/tiangolo/fastapi/stargazers?per_page=5&page=1",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github.v3.star+json"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GITHUB_TOKEN }}"
+            },
+            {
+              "name": "User-Agent",
+              "value": "lead-sniper-n8n"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fe709ae6-d897-4645-9f85-323cac9d4f20",
+      "name": "Fetch Stargazers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -2272,
+        4672
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const incoming = $input.all().map(item => item.json);\nif (incoming.length === 0) throw new Error('No stargazers returned');\nreturn incoming.map(star => ({\n  json: { login: star.user?.login || star.login }\n})).filter(item => item.json.login);\n"
+      },
+      "id": "cd9bf77d-3bd0-478f-b7ca-6a4ebdcd816c",
+      "name": "Deduplicate Stars",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2272,
+        4816
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.github.com/users/{{ $json.login }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GITHUB_TOKEN }}"
+            },
+            {
+              "name": "User-Agent",
+              "value": "lead-sniper-n8n"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c6de5276-96f0-4b6b-bc03-db9389150628",
+      "name": "Enrich GitHub Profile",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -2272,
+        4960
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst profile = $input.item.json;\nconst followers = Number(profile.followers) || 0;\nconst repos = Number(profile.public_repos) || 0;\n\nconsole.log(`User: ${profile.login}, Followers: ${followers}, Repos: ${repos}`);\n\nif (followers > 100 || repos > 50) { \n  return [{ json: profile }];\n}\nreturn [];\n"
+      },
+      "id": "3a3d69fc-df14-41e1-83f4-cfe9feca58fc",
+      "name": "High-Value Lead Filter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2272,
+        5088
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GROQ_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"llama-3.1-8b-instant\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a sharp, concise B2B sales development representative. Given a GitHub user's bio and company, write exactly ONE sentence explaining why we should reach out to them and what value we can offer. Be specific, not generic. Keep it under 30 words. Output only the sentence, no preamble.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Name: {{ $json.name || $json.login }}\\nCompany: {{ $json.company || 'Unknown' }}\\nBio: {{ $json.bio || 'No bio provided' }}\\nPublic Repos: {{ $json.public_repos }}\\nFollowers: {{ $json.followers }}\\nLocation: {{ $json.location || 'Unknown' }}\"\n    }\n  ],\n  \"temperature\": 0.7,\n  \"max_tokens\": 80\n}",
+        "options": {}
+      },
+      "id": "383f881d-91df-4324-8f18-0f153ad7d351",
+      "name": "Generate Sales Pitch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -2272,
+        5232
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const profile = $('High-Value Lead Filter').item.json;\nconst pitch = $input.item.json.choices?.[0]?.message?.content || 'No pitch generated';\n\nconst followers = profile.followers ?? 0;\nconst repos = profile.public_repos ?? 0;\nconst company = profile.company ? profile.company.replace('@','').trim() : 'Unknown';\nconst location = profile.location ?? 'Unknown';\nconst profileUrl = profile.html_url ?? `https://github.com/${profile.login}`;\nconst tier = followers > 1000 ? '🔥 TIER 1' : followers > 500 ? '⚡ TIER 2' : '✅ QUALIFIED';\n\nconst slackPayload = {\n  text: `${tier} — *${profile.name || profile.login}* just starred the repo!\\n` +\n        `*Company:* ${company}  |  *Location:* ${location}\\n` +\n        `*Followers:* ${followers.toLocaleString()}  |  *Repos:* ${repos}\\n` +\n        `*Bio:* ${profile.bio || 'No bio'}\\n` +\n        `*GitHub:* ${profileUrl}\\n` +\n        `*🤖 Pitch:* _${pitch}_`\n};\n\nreturn [{ json: slackPayload }];\n"
+      },
+      "id": "e7a7a90a-1bea-4cf9-94c5-19baf5103407",
+      "name": "Build Slack Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2272,
+        5376
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "96ffa302-eac9-4852-9d0d-d5b2cb1d8b91",
+      "name": "Send to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -2272,
+        5520
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Stargazers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Stargazers": {
+      "main": [
+        [
+          {
+            "node": "Deduplicate Stars",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduplicate Stars": {
+      "main": [
+        [
+          {
+            "node": "Enrich GitHub Profile",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich GitHub Profile": {
+      "main": [
+        [
+          {
+            "node": "High-Value Lead Filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "High-Value Lead Filter": {
+      "main": [
+        [
+          {
+            "node": "Generate Sales Pitch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Sales Pitch": {
+      "main": [
+        [
+          {
+            "node": "Build Slack Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Slack Message": {
+      "main": [
+        [
+          {
+            "node": "Send to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "969341b0-e835-429a-883c-d5c7e1b5814c",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "5978b631bed4ec82471bd536de79ef581dc49787f4494edf2975d238dd1a178a"
+  },
+  "id": "MXU2f2mEoehioWUd",
+  "tags": []
+}
